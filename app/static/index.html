@@ -39,7 +39,7 @@
   }
   button.secondary { background: var(--chip); color: var(--text); }
   button:disabled { opacity: .45; cursor: not-allowed; }
-  input[type=number], input[type=file], select {
+  input[type=number], input[type=file], input[type=text], select {
     width: 100%; background: var(--panel2); border: 1px solid var(--line);
     color: var(--text); border-radius: 8px; padding: 8px 10px; margin: 4px 0 10px;
   }
@@ -140,10 +140,48 @@
         </div>
         <div id="export-result"></div>
       </section>
+
+      <section class="card" id="versions-card">
+        <h2>4 · 版本 / 快照 / 压实</h2>
+        <div class="kv">
+          <b>当前版号</b><span id="v-current">—</span>
+          <b>已回收</b><span id="v-reclaimed">—</span>
+        </div>
+        <div class="tablewrap" style="margin-top:10px;max-height:220px">
+          <table>
+            <thead><tr><th>版号</th><th>条目</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody id="v-list"></tbody>
+          </table>
+        </div>
+        <h3>提交批次（原子增改删）</h3>
+        <div class="row">
+          <div>
+            <label class="field">请求号（幂等键）</label>
+            <input type="text" id="c-request-no" class="mono" placeholder="batch-001">
+          </div>
+          <div>
+            <label class="field">期望版号（可空）</label>
+            <input type="number" id="c-expected" min="0" placeholder="留空不校验">
+          </div>
+        </div>
+        <label class="field">条目名</label>
+        <input type="text" id="c-name" placeholder="alpha">
+        <label class="field">绑定当前抓包中的奇数流</label>
+        <input type="number" id="c-stream" value="1" min="1" step="2">
+        <label class="field">同时删除的条目名（逗号分隔，可空）</label>
+        <input type="text" id="c-delete" placeholder="old-a, old-b">
+        <div class="toolbar">
+          <button id="commit-btn" disabled title="先分析一份零违规抓包">提交并推进版号</button>
+          <button class="secondary" id="compact-btn">在线压实</button>
+          <button class="secondary" id="recover-btn">重跑恢复</button>
+        </div>
+        <div class="hint">零违规抓包才可绑定；同号同参幂等，其余冲突整批拒收且现态不变。</div>
+        <div id="version-result"></div>
+      </section>
     </div>
 
     <div>
-      <section class="card">
+      <section class="card" id="analysis-card">
         <h2>2 · 分析结果</h2>
         <div id="summary"><span class="muted">尚未分析。先上传文件或点击左侧样本试跑。</span></div>
       </section>
@@ -299,10 +337,17 @@ function renderStreams(streams) {
 }
 
 function showResult(data) {
-  currentToken = data.source_token;
+  if (data.source_token) currentToken = data.source_token;
+  lastAnalysisValid = Boolean(data.valid) && Boolean(data.source_token);
   renderSummary(data);
   renderViolations(data);
   renderStreams(data.streams);
+  $("commit-btn").disabled = !(currentToken && lastAnalysisValid);
+  if (data.capture) {
+    $("version-result").innerHTML = `
+      <div class="hint">抓包已持久化：${escapeHtml(data.capture.sha256.slice(0, 16))}… ·
+      ${data.capture.valid ? "零违规，可绑定" : "含违规，仅可查看"}</div>`;
+  }
 }
 
 async function runSample(name) {
@@ -387,6 +432,163 @@ $("export-btn").addEventListener("click", async () => {
       `<div class="banner bad">导出被拒收：${escapeHtml(e.message)}</div>`;
   }
 });
+
+/* ------------------------------------------------------------------ */
+/* versions, snapshots, compaction                                     */
+/* ------------------------------------------------------------------ */
+async function refreshVersions() {
+  try {
+    const data = await api("/api/versions");
+    $("v-current").textContent = data.current;
+    $("v-reclaimed").textContent =
+      data.reclaimed.length ? data.reclaimed.join(", ") : "无";
+    $("v-list").innerHTML = data.versions.map((v) => `
+      <tr>
+        <td>${v.version}${v.current ? ' <span class="tag legal">当前</span>' : ""}</td>
+        <td>${v.entry_count}</td>
+        <td>${v.locked ? '<span class="tag illegal">已锁定</span>' : '<span class="muted">未锁定</span>'}</td>
+        <td>
+          <button class="secondary" data-snap="${v.version}" data-lock="${v.locked ? 0 : 1}">
+            ${v.locked ? "解锁" : "锁定"}</button>
+          <button class="secondary" data-merge="${v.version}">合包</button>
+          <button class="secondary" data-view="${v.version}">摘要</button>
+        </td>
+      </tr>`).join("");
+    document.querySelectorAll("[data-snap]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/versions/${btn.dataset.snap}/snapshot`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ locked: btn.dataset.lock === "1" }),
+          });
+          refreshVersions();
+        } catch (e) { alert(e.message); }
+      }));
+    document.querySelectorAll("[data-view]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        try {
+          const summary = await api(`/api/versions/${btn.dataset.view}`);
+          $("version-result").innerHTML = `
+            <div class="kv" style="margin-top:10px">
+              <b>版号</b><span>${summary.version}</span>
+              <b>条目数</b><span>${summary.entry_count}</span>
+              <b>锁定</b><span>${summary.locked}</span>
+              <b>父版本</b><span>${summary.parent ?? "—"}</span>
+            </div>
+            <div class="tablewrap" style="margin-top:8px;max-height:220px">
+              <table><thead><tr><th>名称</th><th>流</th><th>终态</th><th>正文字节</th><th>SHA-256</th></tr></thead>
+              <tbody>${summary.entries.map((e) => `
+                <tr><td class="mono">${escapeHtml(e.name)}</td><td>${e.stream_id}</td>
+                <td>${e.end_reason ?? "?"}</td><td>${(e.data_length || 0).toLocaleString()}</td>
+                <td class="sha">${(e.data_sha256 || "").slice(0, 16)}…</td></tr>`).join("")}
+              </tbody></table>
+            </div>`;
+        } catch (e) { alert(e.message); }
+      }));
+    document.querySelectorAll("[data-merge]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        try {
+          const data = await api(`/api/versions/${btn.dataset.merge}/merge`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              table_size: Number($("p-table").value) || 1024,
+              frame_cap: Number($("p-frame").value) || 16384,
+            }),
+          });
+          const v = data.verify;
+          $("version-result").innerHTML = `
+            <div class="banner ${v.match ? "ok" : "bad"}">
+              ${v.match ? "✓ 合包重导入一致：按名重编为 1、3、5… 且仅含所选条目"
+                        : "✗ 合包不一致：" + escapeHtml(JSON.stringify(v.mismatches))}
+            </div>
+            <div class="kv">
+              <b>输出</b><span class="mono">${escapeHtml(data.merge.output)}</span>
+              <b>帧数</b><span>${data.merge.frames_written}</span>
+              <b>大小</b><span>${data.merge.size_bytes.toLocaleString()} 字节</span>
+            </div>
+            <div class="toolbar">
+              <a class="btn" href="/api/download/${data.download_token}" download>下载合包 .h2c</a>
+            </div>`;
+        } catch (e) {
+          $("version-result").innerHTML =
+            `<div class="banner bad">合包被拒收：${escapeHtml(e.message)}</div>`;
+        }
+      }));
+
+    $("commit-btn").disabled = !(currentToken && lastAnalysisValid);
+  } catch (e) { /* health banner covers outages */ }
+}
+
+let lastAnalysisValid = false;
+
+$("commit-btn").addEventListener("click", async () => {
+  const name = $("c-name").value.trim();
+  const requestNo = $("c-request-no").value.trim();
+  if (!name || !requestNo) return alert("请填写条目名与请求号");
+  const payload = {
+    request_no: requestNo,
+    put: [{
+      name,
+      capture_token: currentToken,
+      stream: Number($("c-stream").value),
+    }],
+    delete: $("c-delete").value.split(",").map((s) => s.trim()).filter(Boolean),
+  };
+  const expected = $("c-expected").value.trim();
+  if (expected !== "") payload.expected_version = Number(expected);
+  try {
+    const data = await api("/api/captures/commit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    $("version-result").innerHTML = `
+      <div class="banner ok">
+        ${data.idempotent ? "↺ 已按原结果幂等重放" : "✓ 提交成功"} · 版号 ${data.version}
+        （父 ${data.previous_version}，条目 ${data.entry_count}）
+      </div>`;
+    refreshVersions();
+  } catch (e) {
+    $("version-result").innerHTML =
+      `<div class="banner bad">整批拒收，现态未变：${escapeHtml(e.message)}</div>`;
+  }
+});
+
+$("compact-btn").addEventListener("click", async () => {
+  try {
+    const report = await api("/api/compact", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    $("version-result").innerHTML = `
+      <div class="banner ok">✓ 压实完成</div>
+      <div class="kv">
+        <b>回收版本</b><span>${report.reclaimed_versions.join(", ") || "无"}</span>
+        <b>保留版本</b><span>${report.kept_versions.join(", ") || "无"}</span>
+        <b>占盘</b><span>${(report.disk_bytes / 1048576).toFixed(2)} MiB</span>
+      </div>`;
+    refreshVersions();
+  } catch (e) { alert(e.message); }
+});
+
+$("recover-btn").addEventListener("click", async () => {
+  try {
+    const report = await api("/api/recover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    $("version-result").innerHTML = `
+      <div class="banner ok">✓ 恢复完成 · 当前版号 ${report.current_version}</div>`;
+    refreshVersions();
+  } catch (e) { alert(e.message); }
+});
+
+refreshVersions();
+setInterval(refreshVersions, 8000);
 </script>
 </body>
 </html>

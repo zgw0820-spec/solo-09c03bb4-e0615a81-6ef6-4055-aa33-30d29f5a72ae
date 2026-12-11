@@ -11,7 +11,7 @@ WORKDIR /srv/app
 # Standard-library-only application: no pip install step is required.
 COPY app /srv/app
 
-RUN mkdir -p /data/uploads /data/exports /data/samples \
+RUN mkdir -p /data/blobs /data/tmp /data/spool /data/uploads /data/exports /data/samples \
     && addgroup --system h2c \
     && adduser --system --ingroup h2c --home /srv/app h2c \
     && chown -R h2c:h2c /data /srv/app

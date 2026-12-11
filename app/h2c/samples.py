@@ -12,6 +12,7 @@ suite:
 
 from __future__ import annotations
 
+import hashlib
 import os
 
 from . import frames as fr
@@ -103,8 +104,17 @@ def build_legal_continuation(path: str) -> str:
     return path
 
 
-def build_legal_large_body(path: str, total: int = 32 * 1024 * 1024) -> str:
-    """A streamed multi-MiB body used for the memory-growth test."""
+def build_legal_large_body(
+    path: str, total: int = 32 * 1024 * 1024, entropy: bool = False
+) -> str:
+    """A streamed multi-MiB body used for the memory-growth tests.
+
+    The body is split into legal DATA frames and both flow-control windows
+    are replenished with WINDOW_UPDATE frames, so the capture validates with
+    zero violations and may be bound into a regression-set version.
+    ``entropy=True`` fills the body with incompressible bytes (deterministic
+    SHA-256 expansion) instead of the repeating pattern.
+    """
     encoder = Encoder(4096)
     pattern = b"0123456789abcdef" * 256  # 4 KiB repeating pattern
     with open(path, "wb") as out:
@@ -120,16 +130,40 @@ def build_legal_large_body(path: str, total: int = 32 * 1024 * 1024) -> str:
             out, HEADERS, END_HEADERS, 1, _request_headers(encoder, "/large")
         )
         remaining = total
+        chunk_index = 0
+        connection_window = fr.DEFAULT_CONNECTION_WINDOW
+        stream_window = fr.DEFAULT_INITIAL_WINDOW
         while remaining:
             piece = min(16384, remaining)
+            # Replenish both windows *before* the frame that would overdraw
+            # them, so the capture validates with zero violations.
+            if connection_window < piece:
+                write_frame(
+                    out, WINDOW_UPDATE, 0, 0, fr.DEFAULT_CONNECTION_WINDOW.to_bytes(4, "big")
+                )
+                connection_window += fr.DEFAULT_CONNECTION_WINDOW
+            if stream_window < piece:
+                write_frame(
+                    out, WINDOW_UPDATE, 0, 1, fr.DEFAULT_INITIAL_WINDOW.to_bytes(4, "big")
+                )
+                stream_window += fr.DEFAULT_INITIAL_WINDOW
             flags = END_STREAM if piece == remaining else 0
             out.write(fr.pack_frame_header(piece, DATA, flags, 1))
-            body_remaining = piece
-            while body_remaining:
-                take = min(len(pattern), body_remaining)
-                out.write(pattern[:take])
-                body_remaining -= take
+            if entropy:
+                body = hashlib.sha256(
+                    b"h2c-entropy-%d" % chunk_index
+                ).digest() * (piece // 32 + 1)
+                out.write(body[:piece])
+                chunk_index += 1
+            else:
+                body_remaining = piece
+                while body_remaining:
+                    take = min(len(pattern), body_remaining)
+                    out.write(pattern[:take])
+                    body_remaining -= take
             remaining -= piece
+            connection_window -= piece
+            stream_window -= piece
     return path
 
 
