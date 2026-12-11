@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>h2c 明文 HTTP/2 抓包工作台</title>
+<style>
+  :root {
+    --bg: #0f1420; --panel: #182030; --panel2: #1f2a3d; --line: #2b3850;
+    --text: #dce4f0; --muted: #8a98ad; --accent: #5aa7ff; --ok: #46c98d;
+    --warn: #f0b455; --bad: #f26d78; --chip: #24344d;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.55 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 14px;
+    padding: 14px 22px; background: var(--panel); border-bottom: 1px solid var(--line);
+  }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  .health { display: flex; align-items: center; gap: 7px; margin-left: auto; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .dot.bad { background: var(--bad); }
+  main { max-width: 1280px; margin: 0 auto; padding: 20px 22px 60px; }
+  .grid { display: grid; grid-template-columns: 340px 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+  section.card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; padding: 16px 18px; margin-bottom: 18px;
+  }
+  h2 { font-size: 14px; margin: 0 0 12px; color: var(--accent); letter-spacing: .3px; }
+  h3 { font-size: 13px; margin: 14px 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .8px; }
+  button, .btn {
+    background: var(--accent); color: #08111f; border: 0; border-radius: 8px;
+    padding: 8px 14px; font-weight: 650; cursor: pointer; font-size: 13px;
+  }
+  button.secondary { background: var(--chip); color: var(--text); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input[type=number], input[type=file], select {
+    width: 100%; background: var(--panel2); border: 1px solid var(--line);
+    color: var(--text); border-radius: 8px; padding: 8px 10px; margin: 4px 0 10px;
+  }
+  input[type=file] { padding: 7px; }
+  label.field { display: block; font-size: 12px; color: var(--muted); }
+  .hint { font-size: 11px; color: var(--muted); margin: -6px 0 10px; }
+  .samples { display: flex; flex-direction: column; gap: 6px; max-height: 330px; overflow: auto; }
+  .sample {
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+  }
+  .sample:hover { border-color: var(--accent); }
+  .tag { font-size: 10px; padding: 2px 7px; border-radius: 20px; font-weight: 700; }
+  .tag.legal { background: rgba(70,201,141,.18); color: var(--ok); }
+  .tag.illegal { background: rgba(242,109,120,.18); color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+  .tablewrap { max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 14px; font-size: 12.5px; }
+  .kv b { color: var(--muted); font-weight: 600; }
+  .stream-card {
+    border: 1px solid var(--line); border-radius: 10px; margin-bottom: 10px;
+    background: var(--panel2); overflow: hidden;
+  }
+  .stream-head {
+    display: flex; align-items: center; gap: 12px; padding: 10px 14px; cursor: pointer;
+  }
+  .stream-head input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .stream-head .sid { font-weight: 700; font-size: 14px; }
+  .stream-head .grow { flex: 1; }
+  .state { font-size: 11px; padding: 3px 9px; border-radius: 20px; font-weight: 700; }
+  .state.half-closed, .state.closed-rst, .state.closed { background: var(--chip); color: var(--muted); }
+  .state.open { background: rgba(240,180,85,.18); color: var(--warn); }
+  .stream-body { padding: 0 14px 12px 42px; display: none; }
+  .stream-card.open .stream-body { display: block; }
+  .hdrs { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: #b8c6dc; }
+  .hdrs div { padding: 1px 0; }
+  .hdrs .n { color: var(--accent); }
+  .violation { border-left: 3px solid var(--bad); }
+  .violation.fatal { border-left-color: var(--warn); }
+  .code { font-family: ui-monospace, Menlo, monospace; color: var(--warn); font-size: 11px; }
+  .muted { color: var(--muted); }
+  .ok-text { color: var(--ok); } .bad-text { color: var(--bad); }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .row > div { flex: 1; min-width: 140px; }
+  .banner {
+    border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; font-size: 13px;
+    border: 1px solid var(--line); background: var(--panel2);
+  }
+  .banner.ok { border-color: rgba(70,201,141,.5); }
+  .banner.bad { border-color: rgba(242,109,120,.5); }
+  .mono { font-family: ui-monospace, Menlo, monospace; }
+  a { color: var(--accent); }
+  .toolbar { display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+  .sha { font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<header>
+  <h1>h2c 明文 HTTP/2 抓包工作台 · RFC 9113 / RFC 7541</h1>
+  <div class="health"><span class="dot" id="health-dot"></span><span id="health-text">探测中…</span></div>
+</header>
+<main>
+  <div class="grid">
+    <div>
+      <section class="card">
+        <h2>1 · 输入抓包</h2>
+        <label class="field">上传 .h2c 文件（抓包禁删帧，原样上传）</label>
+        <input type="file" id="file" accept=".h2c,application/octet-stream">
+        <div class="toolbar">
+          <button id="upload-btn">上传并分析</button>
+        </div>
+        <h3>内置样本（合法 / 违规）</h3>
+        <div class="samples" id="samples"><span class="muted">加载中…</span></div>
+      </section>
+
+      <section class="card" id="export-card" style="display:none">
+        <h2>3 · 建复现集（仅奇数流）</h2>
+        <div class="row">
+          <div>
+            <label class="field">目标并发流上限</label>
+            <input type="number" id="p-concurrent" value="8" min="1" max="128">
+            <div class="hint">原序在途流超限将被拒收</div>
+          </div>
+          <div>
+            <label class="field">动态表上限（字节）</label>
+            <input type="number" id="p-table" value="1024" min="0" max="4096">
+            <div class="hint">重编首部按此收缩表</div>
+          </div>
+        </div>
+        <label class="field">单帧上限（16384 ~ 16777215 字节）</label>
+        <input type="number" id="p-frame" value="16384" min="16384" max="16777215">
+        <div class="hint">超限首部拆 CONTINUATION、正文拆 DATA 并补 WINDOW_UPDATE</div>
+        <div class="toolbar">
+          <button id="export-btn">流式导出并重导入校验</button>
+          <button class="secondary" id="select-odd-btn">全选奇数流</button>
+        </div>
+        <div id="export-result"></div>
+      </section>
+    </div>
+
+    <div>
+      <section class="card">
+        <h2>2 · 分析结果</h2>
+        <div id="summary"><span class="muted">尚未分析。先上传文件或点击左侧样本试跑。</span></div>
+      </section>
+
+      <section class="card" id="violations-card" style="display:none">
+        <h2>违规明细（帧号 · 字节偏移 · 原因）</h2>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>帧号</th><th>字节偏移</th><th>代码</th><th>原因</th><th>级别</th></tr></thead>
+            <tbody id="violations"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card" id="streams-card" style="display:none">
+        <h2>各流首部 · 终态 · 摘要</h2>
+        <div id="streams"></div>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let currentToken = null;
+let currentStreams = [];
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+async function refreshHealth() {
+  try {
+    const h = await api("/api/health");
+    $("health-dot").className = "dot ok";
+    $("health-text").textContent =
+      "服务存活" + (h.current_capture ? " · 当前: " + h.current_capture : " · 空闲");
+  } catch (e) {
+    $("health-dot").className = "dot bad";
+    $("health-text").textContent = "服务不可达";
+  }
+}
+setInterval(refreshHealth, 4000);
+refreshHealth();
+
+async function loadSamples() {
+  const data = await api("/api/samples");
+  $("samples").innerHTML = data.samples.map((s) => `
+    <div class="sample" data-name="${s.name}">
+      <span class="tag ${s.legal ? "legal" : "illegal"}">${s.legal ? "合法" : "违规"}</span>
+      <span>${s.label}</span>
+      <span class="muted grow" style="text-align:right">${(s.size_bytes/1024).toFixed(1)} KiB</span>
+    </div>`).join("");
+  document.querySelectorAll(".sample").forEach((el) =>
+    el.addEventListener("click", () => runSample(el.dataset.name)));
+}
+loadSamples();
+
+function hdrRows(hdrs) {
+  if (!hdrs || !hdrs.length) return '<div class="muted">（无）</div>';
+  return hdrs.map(([n, v]) =>
+    `<div><span class="n">${escapeHtml(n)}</span>: ${escapeHtml(v)}</div>`).join("");
+}
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function renderSummary(data) {
+  const s = data;
+  const n = s.negotiated;
+  const cls = s.valid ? "ok" : "bad";
+  const title = s.valid
+    ? "✓ 未发现违规：前导、帧策略、HPACK、流号与双窗口全部通过核验"
+    : `✗ 发现 ${s.violation_count} 项违规${s.fatal ? "（含致命错误，解析已中止/定位）" : ""}`;
+  $("summary").innerHTML = `
+    <div class="banner ${cls}"><b>${title}</b></div>
+    <div class="kv">
+      <b>文件</b><span class="mono">${escapeHtml(s.file)}</span>
+      <b>大小</b><span>${s.size_bytes.toLocaleString()} 字节</span>
+      <b>帧总数</b><span>${s.frame_count}</span>
+      <b>流数量</b><span>${s.stream_count}（在途未结: ${s.open_streams.length ? s.open_streams.join(", ") : "无"}）</span>
+      <b>MAX_FRAME_SIZE</b><span>${n.max_frame_size.toLocaleString()}</span>
+      <b>MAX_CONCURRENT_STREAMS</b><span>${n.max_concurrent_streams}</span>
+      <b>HEADER_TABLE_SIZE</b><span>${n.header_table_size}</span>
+      <b>INITIAL_WINDOW_SIZE</b><span>${n.initial_window_size}</span>
+      <b>连接窗剩余</b><span>${n.connection_window_remaining.toLocaleString()} 字节</span>
+    </div>`;
+}
+
+function renderViolations(data) {
+  if (!data.violations.length) {
+    $("violations-card").style.display = "none";
+    return;
+  }
+  $("violations-card").style.display = "";
+  $("violations").innerHTML = data.violations.map((v) => `
+    <tr class="violation ${v.fatal ? "fatal" : ""}">
+      <td>${v.frame_no || "—"}</td>
+      <td class="mono">${v.offset}</td>
+      <td class="code">${v.code}</td>
+      <td>${escapeHtml(v.reason)}</td>
+      <td>${v.fatal ? '<span class="tag illegal">致命</span>' : '<span class="tag legal">记录</span>'}</td>
+    </tr>`).join("");
+}
+
+function renderStreams(streams) {
+  currentStreams = streams;
+  if (!streams.length) {
+    $("streams-card").style.display = "none";
+    $("export-card").style.display = "none";
+    return;
+  }
+  $("streams-card").style.display = "";
+  $("export-card").style.display = "";
+  $("streams").innerHTML = streams.map((st) => {
+    const stateClass = st.state === "open" ? "open"
+      : st.end_reason === "rst" ? "closed-rst" : st.state;
+    const endText = st.end_reason === "rst"
+      ? `RST_STREAM(code=${st.rst_code ?? "?"})`
+      : st.end_reason === "end-stream" ? "END_STREAM 收尾" : "未结束";
+    return `
+    <div class="stream-card" data-sid="${st.stream_id}">
+      <div class="stream-head">
+        <input type="checkbox" class="pick" ${st.odd ? "" : "disabled title='仅奇数流可选'"}>
+        <span class="sid">流 #${st.stream_id}</span>
+        ${st.odd ? "" : '<span class="tag illegal">偶数</span>'}
+        <span class="state ${stateClass}">${st.state}</span>
+        <span class="grow"></span>
+        <span class="muted">${st.frame_count} 帧 · ${st.data_length.toLocaleString()} B 正文 · ${endText}</span>
+      </div>
+      <div class="stream-body">
+        <h3>请求/响应首部</h3>
+        <div class="hdrs">${hdrRows(st.headers)}</div>
+        <h3>拖车 HEADERS</h3>
+        <div class="hdrs">${hdrRows(st.trailers)}</div>
+        <div class="kv" style="margin-top:10px">
+          <b>终态</b><span>${st.state} / ${endText}</b></span>
+          <b>流窗剩余</b><span>${st.window_remaining.toLocaleString()} 字节</span>
+          <b>正文 SHA-256</b><span class="sha">${st.data_sha256}</span>
+        </div>
+      </div>
+    </div>`;
+  }).join("");
+  document.querySelectorAll(".stream-card .stream-head").forEach((h) =>
+    h.addEventListener("click", (e) => {
+      if (e.target.tagName === "INPUT") return;
+      h.parentElement.classList.toggle("open");
+    }));
+}
+
+function showResult(data) {
+  currentToken = data.source_token;
+  renderSummary(data);
+  renderViolations(data);
+  renderStreams(data.streams);
+}
+
+async function runSample(name) {
+  try {
+    const data = await api("/api/analyze/sample", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    showResult(data);
+  } catch (e) { alert(e.message); }
+}
+
+$("upload-btn").addEventListener("click", async () => {
+  const f = $("file").files[0];
+  if (!f) return alert("请先选择 .h2c 文件");
+  const fd = new FormData();
+  fd.append("file", f, f.name);
+  try {
+    const data = await api("/api/analyze", { method: "POST", body: fd });
+    showResult(data);
+  } catch (e) { alert(e.message); }
+});
+
+$("select-odd-btn").addEventListener("click", () => {
+  document.querySelectorAll(".stream-card").forEach((card) => {
+    const sid = Number(card.dataset.sid);
+    const box = card.querySelector(".pick");
+    if (sid & 1) box.checked = true;
+  });
+});
+
+function selectedStreams() {
+  return [...document.querySelectorAll(".stream-card")]
+    .filter((c) => c.querySelector(".pick").checked)
+    .map((c) => Number(c.dataset.sid));
+}
+
+$("export-btn").addEventListener("click", async () => {
+  const streams = selectedStreams();
+  if (!streams.length) return alert("请至少勾选一个奇数流");
+  const body = {
+    source_token: currentToken,
+    streams,
+    max_concurrent: Number($("p-concurrent").value),
+    table_size: Number($("p-table").value),
+    frame_cap: Number($("p-frame").value),
+  };
+  $("export-result").innerHTML = '<span class="muted">流式导出中（大正文不进内存）…</span>';
+  try {
+    const data = await api("/api/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const v = data.verify;
+    $("export-result").innerHTML = `
+      <div class="banner ${v.match ? "ok" : "bad"}">
+        ${v.match ? "✓ 重导入一致：仅含所选流，首部 / 终态 / 正文 SHA-256 全部匹配"
+                  : "✗ 重导入发现不一致：" + escapeHtml(JSON.stringify(v.mismatches))}
+      </div>
+      <div class="kv">
+        <b>输出文件</b><span class="mono">${escapeHtml(data.export.output)}</span>
+        <b>写出帧数</b><span>${data.export.frames_written}</span>
+        <b>输出大小</b><span>${data.export.size_bytes.toLocaleString()} 字节</span>
+        <b>所选流</b><span>${data.export.selected_streams.join(", ")}</span>
+      </div>
+      <div class="toolbar">
+        <a class="btn" href="/api/download/${data.download_token}" download>下载 .h2c</a>
+        <button class="secondary" id="reimport-btn">再次重导入查看现态</button>
+      </div>`;
+    $("reimport-btn").addEventListener("click", async () => {
+      const r = await api("/api/reimport", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ download_token: data.download_token }),
+      });
+      showResult(r);
+    });
+  } catch (e) {
+    $("export-result").innerHTML =
+      `<div class="banner bad">导出被拒收：${escapeHtml(e.message)}</div>`;
+  }
+});
+</script>
+</body>
+</html>

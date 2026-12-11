@@ -1,0 +1,8 @@
+.git
+__pycache__
+*.pyc
+data
+app/data
+*.h2c
+tests
+README.md

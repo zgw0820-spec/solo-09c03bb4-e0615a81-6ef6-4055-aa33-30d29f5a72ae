@@ -1,0 +1,16 @@
+# Runtime data (uploads, exports, materialized samples)
+data/
+app/data/
+*.h2c
+!samples/*.h2c
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# OS / editor
+.DS_Store
+*.swp

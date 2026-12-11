@@ -1,0 +1,27 @@
+services:
+  h2c-workbench:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: h2c-workbench:latest
+    container_name: h2c-workbench
+    ports:
+      - "8080:8080"
+    environment:
+      H2C_HOST: 0.0.0.0
+      H2C_PORT: "8080"
+      H2C_DATA_DIR: /data
+      # Set to "1" to emit per-request access logs.
+      H2C_ACCESS_LOG: ""
+    volumes:
+      - h2c-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request;assert json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health'))['status']=='alive'"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  h2c-data:

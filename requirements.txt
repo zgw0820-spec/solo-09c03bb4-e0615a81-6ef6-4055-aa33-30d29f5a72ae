@@ -1,0 +1,3 @@
+# The workbench uses only the Python 3.11 standard library; no third-party
+# packages are required. This file exists so tooling that expects a manifest
+# has an explicit, empty dependency set.
